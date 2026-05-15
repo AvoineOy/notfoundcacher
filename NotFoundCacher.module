@@ -1,121 +1,69 @@
 <?php
 
 class NotFoundCacher extends WireData implements Module, ConfigurableModule {
-  // Where the cache file should live
-  private $cacheFile;
 
-  // Did we serve data from cache?
+  const CACHE_NAME = 'NotFoundCacher';
+
   private $useCache = false;
-  
-  // How long the cache file should live
+
   public $ttl = 3600;
-  
-  /*
-   *
-   * Module info
-   *
-   */
+
   public static function getModuleInfo() {
     return [
       'title'   => 'Not Found Cacher',
       'author'  => 'Avoine Oy',
-      'version' => '2.0.0',
+      'version' => '3.0.0',
       'summary' => 'Caches the 404 page.',
       'singular' => true,
       'autoload' => true,
     ];
   }
-  
-  /*
-   *
-   * Hooks
-   *
-   */
+
   public function init() {
-    // Display and validate cache through this one
     $this->addHookBefore('ProcessPageView::pageNotFound', $this, 'readCache');
-    // Cache the rendered 404 page throuh this one
     $this->addHookAfter('ProcessPageView::pageNotFound', $this, 'saveCache');
-    // Assign the default location for the cache file    
-    $this->setCacheFile($this->config->paths->cache . '404.html');
-  }
-  
-  /*
-   *
-   * Check if there's a valid cached page and display it
-   *
-   */
-  public function readCache(HookEvent $event) {
-    if(!$this->user->isGuest()) {
-      // Never show cached pages for logged users
-      return;
-    } elseif($this->cacheFile === false) {
-      // We don't have a valid cache file
-      return;
-    } elseif(time() - filemtime($this->cacheFile) > $this->ttl) {
-      // Cache has expired
-      return;
-    } else {
-      // Send the header (since we bypass the default PW handler)
-      header("HTTP/1.1 404 Page Not Found");
-      // Tell PW to display the cached file
-      $event->return = file_get_contents($this->cacheFile);
-      // Don't execute the PW handler
-      $event->replace = true;
-      // Remember that cache was used
-      $this->useCache = true;
-    }
-  }
-  
-  
-  /*
-   *
-   * Updates the cached 404 page
-   *
-   */
-  public function saveCache(HookEvent $event) {
-    if(!$this->user->isGuest()) {
-      // Never update the cache when logged in
-      return;
-    } elseif($event->replace === true || $this->useCache === true) {
-      // Cached content was already served through the previous hook
-      return;
-    } elseif($this->cacheFile === false) {
-      // We don't have a valid cache file
-      return;
-    } elseif(strlen(trim($event->return)) === 0) {
-      return;
-    }
-    file_put_contents($this->cacheFile, $event->return);
-  }
-  
-  
-  /*
-   *
-   * Validates the given cache file is writable
-   *
-   */
-  public function setCacheFile($fullpath) {
-    if(file_exists($fullpath) and !is_writable($fullpath)) {
-      // The file exists and is not writable
-      $this->error('Cache disabled! Can not write to ' . $fullpath);
-      $this->cacheFile = false;
-    } elseif(!is_writable(dirname($fullpath))) {
-      // Cannot create new files under the directory
-      $this->error('Cache disabled! Can not write to ' . dirname($fullpath));
-      $this->cacheFile = false;
-    } else {
-      $this->cacheFile = $fullpath;
-    }
   }
 
-  
-  /*
-   *
-   * Module config fields
-   *
-   */
-  static public function getModuleConfigInputfields(array $data) {
+  public function readCache(HookEvent $event) {
+    if (!$this->user->isGuest()) {
+      return;
+    }
+
+    $cached = $this->wire('cache')->get(self::CACHE_NAME);
+    if ($cached === null) {
+      return;
+    }
+
+    header("HTTP/1.1 404 Page Not Found");
+    $event->return = $cached;
+    $event->replace = true;
+    $this->useCache = true;
+  }
+
+  public function saveCache(HookEvent $event) {
+    if (!$this->user->isGuest()) {
+      return;
+    }
+    if ($event->replace === true || $this->useCache === true) {
+      return;
+    }
+    if (strlen(trim($event->return)) === 0) {
+      return;
+    }
+
+    $this->wire('cache')->save(self::CACHE_NAME, $event->return, $this->ttl);
+  }
+
+  public function clearCache() {
+    $this->wire('cache')->delete(self::CACHE_NAME);
+  }
+
+  public static function getModuleConfigInputfields(array $data) {
+    if (wire('input')->post('clear_cache')) {
+      wire('cache')->delete(self::CACHE_NAME);
+      wire('modules')->message(__('Cache cleared'));
+    }
+
     $ttl = isset($data['ttl']) ? $data['ttl'] : '';
 
     $fields = new InputfieldWrapper();
@@ -126,7 +74,13 @@ class NotFoundCacher extends WireData implements Module, ConfigurableModule {
     $field->description = "How long should the cached 404 page live (in seconds)";
     $field->notes = "The default is 1 hour (3600 seconds).";
     $field->attr('value', $ttl);
-    
+    $fields->add($field);
+
+    $field = wire('modules')->get("InputfieldCheckbox");
+    $field->name = "clear_cache";
+    $field->label = "Clear cache";
+    $field->description = "Check this box and save to clear the cached 404 page.";
+    $field->attr('value', 1);
     $fields->add($field);
 
     return $fields;
